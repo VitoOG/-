@@ -623,3 +623,206 @@ AI Seed — не «нейросеть из булевой алгебры» и н
 Agentic intelligence строится поверх них как управляемый runtime. Идентичность, память, знания, права и состояние хранятся явно и версионируются независимо от весов модели.
 
 **Первый технический приоритет — Boolean Core → FP32 Tensor Core → Assembly kernels → Autograd → Seed-MLP.** Это минимальный путь от формальной логики и машинных операций до собственной обучаемой нейросети.
+
+
+---
+
+## 15. AI Seed Genome Protocol — переносимое семя и аппаратная загрузка
+
+### 15.1. Значение «Genome»
+
+Под Genome понимается не буквальная биологическая ДНК и не один бинарный файл. Это версионируемая спецификация, по которой совместимая система может идентифицировать, проверить, загрузить и запустить экземпляр AI Seed.
+
+Разделить три независимых класса артефактов:
+
+| Артефакт | Содержание | Изменение |
+|---|---|---|
+| **SEED SPEC / GENOME** | Архитектурные контракты, логические правила, форматы, ABI, идентичность, policy schema | Только через версионированное изменение спецификации |
+| **LEARNED STATE** | Model weights, tokenizer vocabulary, optimizer/checkpoint state, learned adapters | Изменяется обучением и выпускается как новая версия |
+| **EXECUTION IMAGE** | Bootloader, runtime binary, assembly kernels, FPGA bitstream и аппаратные профили | Собирается под конкретные аппаратные цели |
+
+Ключевой инвариант: изменение Learned State не должно неявно менять Seed Spec, права доступа или safety policies. И наоборот, обновление правил или ABI должно иметь собственную версию и набор тестов.
+
+### 15.2. Seed Manifest
+
+Каждый Seed Release должен иметь машиночитаемый manifest. Предлагаемые поля:
+
+    protocol_id
+    protocol_version
+    seed_id
+    seed_spec_version
+    architecture_profile
+    target_isa
+    endianness
+    abi_version
+    runtime_version
+    logic_schema_version
+    tensor_schema_version
+    tokenizer_id
+    tokenizer_hash
+    model_architecture_id
+    model_config_hash
+    weights_hash
+    dataset_manifest_hash
+    training_recipe_hash
+    checkpoint_format_version
+    policy_bundle_hash
+    execution_image_hash
+    dependency_lock_hash
+    build_provenance
+    signature_metadata
+
+Это схема-кандидат, а не утверждённый окончательный формат. Перед реализацией потребуется определить каноническую сериализацию, обязательные поля, допустимые версии и правила совместимости.
+
+### 15.3. Проверка целостности и происхождения
+
+Путь загрузки должен включать:
+
+1. Проверку формата и версии manifest.
+2. Проверку target ISA и ABI compatibility.
+3. Проверку хешей каждого загружаемого компонента.
+4. Проверку цифровой подписи доверенного издателя.
+5. Проверку версии policy bundle.
+6. Проверку совместимости модели, tokenizer и runtime.
+7. Самотестирование логического и числового ядра.
+8. Запись результата проверки в audit log.
+
+Хеш обнаруживает изменение данных, но сам по себе не доказывает авторство или безопасность. Подпись проверяет происхождение только при корректно защищённом trust root. Подписи, ключи и права выпуска должны управляться отдельно от обучаемых весов.
+
+Не хранить секретные signing keys внутри model weights, prompt или обычного manifest. Для аппаратного доверенного корня изучать secure boot, hardware root of trust и secure element конкретной платформы.
+
+### 15.4. Bootstrap state machine
+
+Предлагаемая последовательность:
+
+    RESET
+      → BOOT ROM / BOOTLOADER
+      → VERIFY SEED MANIFEST
+      → VERIFY EXECUTION IMAGE
+      → CHECK HARDWARE PROFILE
+      → LOAD LOGIC CORE
+      → LOAD TENSOR / ASSEMBLY BACKEND
+      → LOAD MODEL CONFIG + WEIGHTS
+      → SELF-TEST
+      → POLICY VALIDATION
+      → READY
+
+Любой отказ проверки должен приводить к остановке загрузки затронутого компонента, безопасному recovery или запуску заранее проверенной резервной версии. Нельзя продолжать загрузку с неизвестной версией policy или несовместимым ABI.
+
+### 15.5. Три уровня аппаратного воплощения
+
+**Level A — Software Seed**
+
+На обычном CPU Seed представляет собой подписанный и проверенный пакет:
+
+- boot/runtime binaries;
+- logic rules and schemas;
+- assembly kernels;
+- tokenizer;
+- model configuration and weights;
+- manifest and test vectors.
+
+Пакет хранится на SSD или flash, а исполняемый код загружается процессором. Assembly — машинно-специфичный исполняемый код, но его наличие не означает, что логические схемы физически изготовлены в кремнии.
+
+**Level B — FPGA Seed**
+
+FPGA позволяет воплотить выбранные вычислительные операции непосредственно в конфигурируемой логике:
+
+- Boolean gates / logic fabric;
+- control and data-path components;
+- специализированные tensor kernels;
+- memory interfaces;
+- deterministic accelerators.
+
+RTL (SystemVerilog / Verilog / VHDL) описывает аппаратную структуру. После синтеза и реализации инструменты создают FPGA bitstream. Этот bitstream конфигурирует programmable logic устройства. В зависимости от FPGA он может загружаться из внешней non-volatile flash при включении или передаваться программирующим контроллером.
+
+Важно: FPGA bitstream — это конфигурация аппаратной структуры, а не автоматически набор обученных нейросетевых весов. Model weights могут находиться отдельно в RAM, DDR, flash или другой памяти и загружаться в accelerator.
+
+**Level C — ASIC Seed**
+
+Для собственного специализированного чипа потребуется отдельный hardware design flow:
+
+    RTL
+      → Functional Verification
+      → Logic Synthesis
+      → Gate-Level Netlist
+      → Floorplanning
+      → Placement
+      → Clock Tree Synthesis
+      → Routing
+      → Static Timing / Power / Signal-Integrity Signoff
+      → GDSII / Tapeout
+      → Foundry Fabrication
+      → Package + Bring-up + Silicon Validation
+
+На этом этапе часть логики физически реализуется в кристалле. Изменение аппаратной структуры после изготовления обычно требует нового silicon revision. Обновляемые веса и программные политики лучше сохранять в отдельной памяти, а не пытаться зафиксировать всю модель навсегда в gate-level logic.
+
+### 15.6. Assembly, HDL и веса — не одно и то же
+
+| Механизм | Что он определяет |
+|---|---|
+| Assembly | Инструкции, исполняемые CPU конкретной ISA |
+| Machine code | Бинарное представление программных инструкций |
+| HDL / RTL | Описание цифровой аппаратной структуры |
+| FPGA bitstream | Конфигурацию логических элементов и маршрутизации FPGA |
+| ASIC netlist / layout | Структуру и физическую реализацию будущего чипа |
+| Model weights | Обученные числовые параметры модели |
+| Seed manifest | Идентичность, версии, совместимость и целостность пакета |
+
+Следовательно, собственный Assembly Engine не заменяет RTL. Assembly нужен для программных kernels; RTL нужен для проектирования цифровой схемы, которую затем можно синтезировать в FPGA или ASIC.
+
+### 15.7. Рекомендуемая аппаратная эволюция
+
+| Этап | Аппаратная цель | Что доказываем |
+|---|---|---|
+| H0 | ThinkPad x86-64 | Корректность reference engine и assembly kernels |
+| H1 | Raspberry Pi ARM64 | Переносимость семантики и ABI на другую ISA |
+| H2 | FPGA development board | Перенос части Boolean / tensor compute в programmable logic |
+| H3 | FPGA + external memory | Связь accelerator, memory и программного runtime |
+| H4 | Custom ASIC feasibility | PPA estimation: power, performance, area, стоимость и технологические ограничения |
+| H5 | ASIC prototype | Реальный silicon bring-up и независимая верификация |
+
+Не переходить к ASIC до профилирования CPU/FPGA, фиксации интерфейсов, RTL verification, оценки PPA и определения конкретного вычислительного bottleneck.
+
+### 15.8. Обновление Seed и защита от повреждённого состояния
+
+Seed должен поддерживать:
+
+- immutable release artifacts;
+- versioned model packages;
+- signed updates;
+- A/B boot slots либо эквивалентный механизм резервного образа;
+- monotonic release metadata / anti-rollback policy там, где это поддерживает платформа;
+- recovery image;
+- проверку после активации;
+- явный commit новой версии только после успешных self-tests.
+
+Обучение новой версии модели не должно автоматически активировать её на всех устройствах. Новый checkpoint сначала проходит offline evaluation, compatibility tests и ограниченный deployment, затем отдельное решение о выпуске.
+
+### 15.9. Что может означать «запечатать семя в железе»
+
+Практический смысл:
+
+- фиксированная логическая основа может быть реализована в RTL и загружена в FPGA либо изготовлена в ASIC;
+- bootstrap protocol и доверенные корни могут быть защищены механизмами secure boot;
+- программный runtime и обученные веса остаются независимо обновляемыми артефактами;
+- перенос на новую платформу происходит через проверку target profile, ABI и аппаратного backend.
+
+Это обеспечивает воспроизводимость и переносимость, но не делает систему самовосстанавливающейся или самособирающейся без внешней инфраструктуры.
+
+Если под «ДНК» подразумевается именно биологическая молекула DNA, её можно рассматривать как отдельную тему архивного хранения цифровых данных, но не как вычислительную основу нейросети. Для вычислений остаются CMOS CPU, FPGA, ASIC и соответствующая память.
+
+### 15.10. Exit criteria для Seed Protocol
+
+До признания протокола реализованным необходимо продемонстрировать:
+
+1. Одна и та же версия manifest разбирается одинаково на x86-64 и AArch64.
+2. Несовместимый ISA/ABI отвергается до запуска машинного кода.
+3. Изменение любого артефакта обнаруживается hash verification.
+4. Неверная подпись блокирует активацию релиза.
+5. Несовместимые tokenizer / model config / runtime версии отвергаются.
+6. Неуспешный self-test приводит к rollback.
+7. Model update не меняет logic core и policy без отдельного релиза.
+8. FPGA bitstream, model weights и программный runtime имеют независимые версии и контрольные суммы.
+
+**Итог:** Genome — это проверяемый протокол воспроизведения системы; Learned State — результат собственного обучения; Execution Image — программное и аппаратное воплощение. Только их согласованная версия образует выпускаемый AI Seed.
